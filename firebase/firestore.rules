@@ -1,0 +1,71 @@
+rules_version = '2';
+// 묵계초등학교 학사일정 — Firestore 보안 규칙
+// Firebase 콘솔 → Firestore Database → 규칙(Rules) 탭에 이 파일 내용을 그대로 붙여 넣고 '게시'를 누르세요.
+//
+// 권한 체계 (members/{이메일} 문서의 role 값)
+//   admin  : 구성원·권한 관리, 백업 복원, 일정·휴업일·설정 편집
+//   editor : 일정·휴업일·설정 편집
+//   viewer : 읽기만
+// members 에 없는 Google 계정은 로그인해도 아무것도 읽거나 쓸 수 없습니다.
+// 첫 관리자는 콘솔에서 직접 만듭니다: 컬렉션 members → 문서 ID = 본인 Gmail(소문자) → 필드 role = "admin", name = "이름"
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null && request.auth.token.email != null && request.auth.token.email_verified == true;
+    }
+    function myEmail() { return request.auth.token.email.lower(); }
+    function memberPath() { return /databases/$(database)/documents/members/$(myEmail()); }
+    function isMember() { return signedIn() && exists(memberPath()); }
+    function role() { return get(memberPath()).data.role; }
+    function canEdit() { return isMember() && role() in ['admin', 'editor']; }
+    function isAdmin() { return isMember() && role() == 'admin'; }
+
+    // 구성원 명단: 본인 문서는 본인이 확인(로그인 직후 권한 확인용), 전체 목록·추가·변경·삭제는 관리자만
+    match /members/{email} {
+      allow get: if signedIn() && (email == myEmail() || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin()
+        && email == email.lower()
+        && request.resource.data.keys().hasOnly(['name', 'role', 'addedBy', 'addedAt'])
+        && request.resource.data.role in ['admin', 'editor', 'viewer']
+        && request.resource.data.name is string && request.resource.data.name.size() <= 30
+        // 관리자가 스스로 권한을 낮춰 아무도 관리할 수 없게 되는 일을 막음
+        && (email != myEmail() || request.resource.data.role == 'admin');
+      allow delete: if isAdmin() && email != myEmail();
+    }
+
+    // 학년도별 일정·휴업일: years/{학년도} = { events:[…], closures:[…], updatedAt, updatedBy }
+    match /years/{year} {
+      allow read: if isMember();
+      allow create, update: if canEdit()
+        && year.matches('^20[0-9]{2}$')
+        && request.resource.data.keys().hasOnly(['events', 'closures', 'updatedAt', 'updatedBy'])
+        && request.resource.data.events is list && request.resource.data.events.size() <= 3000
+        && request.resource.data.closures is list && request.resource.data.closures.size() <= 300
+        && request.resource.data.updatedAt is string
+        && request.resource.data.updatedBy is string;
+      allow delete: if false;
+    }
+
+    // 학교 이름·법정 수업일수 등 공통 설정
+    match /config/settings {
+      allow read: if isMember();
+      allow write: if canEdit() && request.resource.data.keys().size() <= 40;
+    }
+
+    // 변경 기록: 쓴 사람 이메일이 로그인 계정과 같아야 하며, 한 번 남긴 기록은 고치거나 지울 수 없음
+    match /logs/{id} {
+      allow read: if isMember();
+      allow create: if canEdit()
+        && request.resource.data.email == myEmail()
+        && request.resource.data.keys().hasOnly(['at', 'by', 'email', 'action', 'kind', 'title', 'range', 'detail']);
+      allow update, delete: if false;
+    }
+
+    // 그 밖의 경로는 모두 차단
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

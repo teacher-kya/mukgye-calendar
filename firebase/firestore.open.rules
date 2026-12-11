@@ -1,0 +1,41 @@
+rules_version = '2';
+// 묵계초등학교 학사일정 — 연습·시연용 공개 편집 규칙 (config.js 의 login: false 와 함께 사용)
+// Firebase 콘솔 → Firestore Database → 규칙(Rules) 탭에 이 파일 내용을 붙여 넣고 '게시'를 누르세요.
+//
+// ⚠️ 로그인 없이 누구나 읽고, 등록·수정할 수 있습니다. 실제 학교 운영에는 firestore.rules(로그인·구성원 권한)를 쓰세요.
+//    여기서는 화면이 쓰는 데이터 모양만 확인해, 엉뚱한 데이터가 쌓이거나 학년도 문서가 통째로 지워지는 것을 막습니다.
+//    무료(Spark) 요금제는 결제 수단이 없어 사용량 한도를 넘어도 요금이 나오지 않습니다(그날 하루 동안 멈출 뿐).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 학년도별 일정·휴업일: years/{학년도} = { events:[…], closures:[…], updatedAt, updatedBy }
+    match /years/{year} {
+      allow read: if true;
+      allow create, update: if year.matches('^20[0-9]{2}$')
+        && request.resource.data.keys().hasOnly(['events', 'closures', 'updatedAt', 'updatedBy'])
+        && request.resource.data.events is list && request.resource.data.events.size() <= 3000
+        && request.resource.data.closures is list && request.resource.data.closures.size() <= 300
+        && request.resource.data.updatedAt is string
+        && request.resource.data.updatedBy is string;
+      allow delete: if false;
+    }
+
+    // 학교 이름·법정 수업일수 등 공통 설정
+    match /config/settings {
+      allow read: if true;
+      allow write: if request.resource.data.keys().size() <= 40;
+    }
+
+    // 변경 기록: 남기기만 하고 고치거나 지울 수 없음
+    match /logs/{id} {
+      allow read: if true;
+      allow create: if request.resource.data.keys().hasOnly(['at', 'by', 'email', 'action', 'kind', 'title', 'range', 'detail']);
+      allow update, delete: if false;
+    }
+
+    // 그 밖의 경로는 모두 차단
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
